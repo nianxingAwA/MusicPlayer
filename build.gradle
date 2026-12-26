@@ -1,0 +1,18 @@
+/*
+ * 静听 构建脚本（作者：念星）（Android）
+ *
+ * 本仓库同时提供命令行构建脚本（build/build_apk.sh），不依赖 Gradle 也能出包。
+ * 若使用 Android Studio / Gradle，可直接以本目录为工程根目录构建。
+ *
+ * Copyright (C) 2026 念星 (NianXing)
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+
+plugins {
+    id 'com.android.application' version '8.2.2' apply false
+    id 'org.jetbrains.kotlin.android' version '1.9.22' apply false
+}
+
+// Android SDK 路径可通过 local.properties 或 ANDROID_HOME / ANDROID_SDK_ROOT 指定。
+rootProject.name = 'JingTing'
+include ':app'

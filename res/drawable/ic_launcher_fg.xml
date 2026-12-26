@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 图标前景：蓝色圆底 + 音符（正式版：绿→蓝）。SPDX-License-Identifier: AGPL-3.0-or-later -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:gravity="center">
+        <shape android:shape="oval">
+            <size android:width="54dp" android:height="54dp"/>
+            <solid android:color="#4C8DFF"/>
+        </shape>
+    </item>
+    <item android:gravity="center">
+        <vector android:width="40dp" android:height="40dp"
+            android:viewportWidth="24" android:viewportHeight="24">
+            <path android:fillColor="#04150c"
+                android:pathData="M12,3v10.55A4,4 0,1 0,14 17V7h4V3h-6z"/>
+        </vector>
+    </item>
+</layer-list>

@@ -1,0 +1,30 @@
+静听（JingTing）
+作者 / Author: 念星 (NianXing)
+Copyright (C) 2026 念星 (NianXing)
+
+本程序是自由软件，按 GNU Affero 通用公共许可证（AGPL）第 3 版或更高版本发布。
+你可以重新分发和/或修改它，但须遵守 AGPL 的条款。本程序不提供任何担保。
+
+非官方声明：
+本项目是独立的第三方项目，与 MusicFree（https://github.com/maotoumao/MusicFree，
+作者 maotoumao）官方及原作者无关联，也未获其背书。MusicFree 本身按 AGPL-3.0-only
+发布；本应用未包含 MusicFree 的源代码，仅兼容其公开的插件协议。
+
+第三方组件：
+- OpenCC-js 与 OpenCC 简繁转换词典数据：
+  - opencc-js：MIT License，Copyright (c) 2020-2021 The nk2028 Project
+  - OpenCC 词典数据：Apache License 2.0，Copyright OpenCC authors/contributors
+    （AUTHORS：仓库 third_party/OpenCC-AUTHORS；应用内 assets/OpenCC-AUTHORS.txt）
+  - 许可全文：仓库 third_party/OpenCC-js-LICENSE、third_party/Apache-2.0-LICENSE；
+    应用内 assets/OpenCC-js-LICENSE.txt、assets/Apache-2.0-LICENSE.txt
+- Kotlin 标准库 (kotlin-stdlib), Apache License 2.0,
+  Copyright JetBrains s.r.o. and Kotlin Programming Language contributors.
+  （许可全文：assets/Apache-2.0-LICENSE.txt）
+- 状态文字图标由系统 Noto Sans CJK 字体渲染；Noto Sans CJK 采用 SIL Open Font License 1.1，
+  字体文件未随本应用分发。
+
+第三方插件：
+本应用不内置任何 MusicFree 插件。用户通过网址或本地文件自行安装的插件由各自作者提供，
+适用其各自的许可协议，与本项目无关。
+
+对应源代码与许可证随本应用的发布页/源码包提供。
