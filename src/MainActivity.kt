@@ -1768,6 +1768,7 @@ class MainActivity : Activity() {
             .put("showToplist", AppConfig.showToplist)
             .put("notifyControls", AppConfig.notifyControls)
             .put("showPluginInstall", AppConfig.showPluginInstall)
+            .put("homeFormat", AppConfig.homeFormat)
             .put("pageOrder", AppConfig.pageOrder)
 
     private inner class Bridge {

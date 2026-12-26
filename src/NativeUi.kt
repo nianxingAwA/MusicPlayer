@@ -1321,12 +1321,18 @@ class NativeUi(private val ctx: Context, private val host: Host) {
         }
     }
 
+    /** 收藏/下载卡片格式：center=居中，classic=原版贴顶 */
+    private val centerHomeCards: Boolean
+        get() = try { host.settings().optString("homeFormat", "center") == "center" } catch (_: Throwable) { true }
+
     /** 首页单张卡片（按 key 构建内容），由 buildHome 按顺序拼装 */
     private fun buildHomeCard(key: String, big: Boolean = false): LinearLayout {
+        val centerThis = !big && (key == "favorites" || key == "downloads") && centerHomeCards
         val card = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             background = cardBg()
             setPadding(cardPad(), cardPad(), cardPad(), cardPad())
+            if (centerThis) gravity = Gravity.CENTER
         }
         when (key) {
             "favorites" -> {
@@ -1341,10 +1347,16 @@ class NativeUi(private val ctx: Context, private val host: Host) {
                 card.setOnClickListener { goTo(pages.indexOf("favorites")) }
             }
             "downloads" -> {
-                // 原版样式：↓ 图标 + 已下载数量；圆屏等比缩小
                 card.addView(label("下载", if (isRound) 10f else 11f, 0x8A))
-                card.addView(spacer(if (isRound) 2 else 4))
-                card.addView(label("↓", if (isRound) 14f else 18f, 0x55))
+                if (centerThis) {
+                    card.addView(spacer(if (isRound) 6 else 8))
+                    card.addView(label("↓", if (isRound) 16f else 20f, 0x66))
+                    card.addView(spacer(if (isRound) 3 else 4))
+                } else {
+                    // 原版格式：内容贴顶、图标较小
+                    card.addView(spacer(if (isRound) 2 else 4))
+                    card.addView(label("↓", if (isRound) 14f else 18f, 0x55))
+                }
                 card.addView(label("已下载 ${host.downloads().length()} 首",
                     if (isRound) 8.5f else 9.5f, 0x66))
                 card.setOnClickListener { goTo(pages.indexOf("downloads")) }
@@ -2480,6 +2492,26 @@ class NativeUi(private val ctx: Context, private val host: Host) {
                 seg.addView(b)
             }
             addView(seg)
+        }))
+        root.addView(spacer(6))
+
+        // 收藏/下载卡片格式
+        root.addView(card(LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(label("收藏/下载卡片格式", 11f, 0x8A))
+            addView(spacer(4))
+            val fmt = try { host.settings().optString("homeFormat", "center") } catch (_: Throwable) { "center" }
+            val seg = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+            val centerBtn = btn("居中") { host.onSetting("homeFormat", "center"); render() }
+            val classicBtn = btn("原版") { host.onSetting("homeFormat", "classic"); render() }
+            centerBtn.layoutParams = LinearLayout.LayoutParams(0, dp(44f), 1f)
+            classicBtn.layoutParams = LinearLayout.LayoutParams(0, dp(44f), 1f)
+            if (fmt == "center") centerBtn.setTextColor(accent()) else classicBtn.setTextColor(accent())
+            seg.addView(centerBtn)
+            seg.addView(classicBtn)
+            addView(seg)
+            addView(spacer(3))
+            addView(label(if (fmt == "center") "当前：内容居中（新版格式）" else "当前：原版贴顶格式", 9.5f, 0x77))
         }))
         root.addView(spacer(6))
 
