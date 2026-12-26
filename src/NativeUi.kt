@@ -187,6 +187,7 @@ class NativeUi(private val ctx: Context, private val host: Host) {
         fun defaultSource(): String
         fun onSetDefaultSource(name: String)
         fun onSetting(key: String, value: String)
+        fun onCheckUpdate()
         fun onRefreshDownloads()
         fun onDeleteDownload(index: Int)
         fun onDeleteFavorite(index: Int)
@@ -2480,6 +2481,20 @@ class NativeUi(private val ctx: Context, private val host: Host) {
             }
             addView(seg)
         }))
+        root.addView(spacer(6))
+
+        // 检测更新：请求 GitHub 最新 Release
+        val updateCard = card(LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(label("检测更新", 11f, 0x8A))
+            addView(spacer(4))
+            addView(label("从 GitHub 检查是否有新版本", 10.5f, 0x88))
+            addView(spacer(2))
+            addView(label("点击检测", 9.5f, 0x66))
+            setOnClickListener { host.onCheckUpdate() }
+        })
+        updateCard.setOnClickListener { host.onCheckUpdate() }
+        root.addView(updateCard)
         root.addView(spacer(6))
 
     }

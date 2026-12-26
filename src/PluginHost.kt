@@ -26,21 +26,30 @@ import android.webkit.WebViewClient
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 
 class PluginHost(private val context: Context, private val onEvent: (JSONObject) -> Unit) {
 
     private var webView: WebView? = null
     private val main = Handler(Looper.getMainLooper())
     private val io = Executors.newCachedThreadPool()
-    private val pending = HashMap<String, JSONObject>()
-    private var seq = 0
-    private var ready = false
-    private var lastError = ""
+    private val pending = ConcurrentHashMap<String, JSONObject>()
+    private val seq = AtomicInteger(0)
+    @Volatile private var ready = false
+    @Volatile private var lastError = ""
     private var queue = ArrayList<JSONObject>()
 
     @SuppressLint("SetJavaScriptEnabled")
     fun start() {
+        // WebView 必须在有 Looper 的主线程创建；从插件下载线程等后台线程调用时转到主线程
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            main.post { start() }
+            return
+        }
+        // 已经创建过就不要再建第二个（旧 JS 桥会重复调用 start）
+        if (webView != null) return
         val wv = try {
             WebView(context)
         } catch (e: Throwable) {
@@ -86,6 +95,8 @@ class PluginHost(private val context: Context, private val onEvent: (JSONObject)
             wv.loadUrl("file:///android_asset/plugin/host.html")
         } catch (e: Throwable) {
             lastError = "WebView 初始化失败: " + (e.message ?: e.javaClass.simpleName)
+            try { wv.destroy() } catch (_: Throwable) { }
+            webView = null
         }
     }
 
@@ -102,7 +113,7 @@ class PluginHost(private val context: Context, private val onEvent: (JSONObject)
 
     /** 加载插件源码（带 id 与 payload，与 host.js 的约定一致） */
     fun loadSource(source: String, onLoaded: ((JSONObject) -> Unit)? = null) {
-        val id = "load" + (++seq)
+        val id = "load" + seq.incrementAndGet()
         if (onLoaded != null) pending[id] = JSONObject().put("cb", onLoaded)
         val msg = JSONObject()
             .put("type", "load")
@@ -118,7 +129,7 @@ class PluginHost(private val context: Context, private val onEvent: (JSONObject)
 
     /** 调用插件方法 */
     fun call(method: String, args: JSONArray, reply: (JSONObject) -> Unit) {
-        val id = "c" + (++seq)
+        val id = "c" + seq.incrementAndGet()
         pending[id] = JSONObject().put("cb", reply)
         val msg = JSONObject()
             .put("type", "call")
@@ -207,6 +218,10 @@ class PluginHost(private val context: Context, private val onEvent: (JSONObject)
     }
 
     fun destroy() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            main.post { destroy() }
+            return
+        }
         webView?.destroy()
         webView = null
         io.shutdownNow()

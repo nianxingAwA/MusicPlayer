@@ -52,6 +52,7 @@ class MainActivity : Activity() {
     private var favCache: JSONArray = JSONArray()
     private var dlCache: JSONArray = JSONArray()
     private var pluginHost: PluginHost? = null
+    private var pluginHostInitError = ""
     private var receiver: BroadcastReceiver? = null
     private var jsReceiver: BroadcastReceiver? = null
     private var playQueue: JSONArray = JSONArray()
@@ -163,6 +164,7 @@ class MainActivity : Activity() {
                 } catch (_: Throwable) { }
             }
             override fun onRefreshDownloads() { refreshDownloadsFromNative() }
+            override fun onCheckUpdate() { checkForUpdates() }
             override fun onDeleteDownload(index: Int) { deleteDownloadFromNative(index) }
             override fun onDeleteFavorite(index: Int) { deleteFavoriteFromNative(index) }
             override fun onClearFavorites() { clearFavoritesFromNative() }
@@ -410,8 +412,20 @@ class MainActivity : Activity() {
 
     /* ---------------- 原生界面回调（不依赖 WebView） ---------------- */
 
-    /** 按需创建插件宿主（WebView 沙箱）；创建失败就返回 null，不影响原生界面 */
+    /** 按需创建插件宿主（WebView 沙箱）；WebView 必须在主线程创建 */
     private fun ensurePluginHost(): PluginHost? {
+        // 插件下载等后台线程也可能触发创建：切到主线程，等待创建完成后返回同一个宿主
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            val latch = java.util.concurrent.CountDownLatch(1)
+            val ref = java.util.concurrent.atomic.AtomicReference<PluginHost?>()
+            runOnUiThread {
+                try { ref.set(ensurePluginHost()) } catch (_: Throwable) { }
+                finally { latch.countDown() }
+            }
+            return try {
+                if (latch.await(10, java.util.concurrent.TimeUnit.SECONDS)) ref.get() else null
+            } catch (_: Throwable) { null }
+        }
         if (pluginHost != null) return pluginHost
         return try {
             val host = PluginHost(this) { event ->
@@ -424,18 +438,25 @@ class MainActivity : Activity() {
                 }
             }
             host.start()
-            // 把隐藏 WebView 挂到窗口（1×1、透明），确保 JS 能执行
+            val wv = host.webViewOrNull()
+            if (wv == null) {
+                // 不缓存创建失败的宿主，下次操作可以重试
+                pluginHostInitError = host.lastError().ifBlank { "WebView 创建失败" }
+                return null
+            }
+            pluginHostInitError = ""
+            // 把隐藏 WebView 挂到窗口（很小、透明），确保 JS 能执行
             try {
-                val wv = host.webViewOrNull()
-                if (wv != null) {
-                    wv.alpha = 0f
-                    val lp = FrameLayout.LayoutParams(2, 2)
-                    pluginLayer?.addView(wv, lp)
-                }
+                wv.alpha = 0f
+                val lp = FrameLayout.LayoutParams(2, 2)
+                pluginLayer?.addView(wv, lp)
             } catch (_: Throwable) { }
             pluginHost = host
             host
-        } catch (_: Throwable) { null }
+        } catch (e: Throwable) {
+            pluginHostInitError = "插件宿主创建失败: " + (e.message ?: e.javaClass.simpleName)
+            null
+        }
     }
 
     /**
@@ -476,7 +497,8 @@ class MainActivity : Activity() {
             val hostOrNull = ensurePluginHost()
             if (hostOrNull == null) {
                 searchStateValue = "fail"
-                searchMessage = "插件宿主不可用"
+                searchMessage = "插件宿主不可用" +
+                    (if (pluginHostInitError.isNotBlank()) "：" + pluginHostInitError else "")
                 runOnUiThread { nativeUi?.render() }
                 return
             }
@@ -713,6 +735,94 @@ class MainActivity : Activity() {
             queueIndex = ni
             playFromNative(item)
         } catch (_: Throwable) { }
+    }
+
+    /** 设置页「检测更新」：请求 GitHub 最新 Release，比较版本号 */
+    private fun checkForUpdates() {
+        val current = try {
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "0"
+        } catch (_: Throwable) { "0" }
+        Thread {
+            try {
+                val conn = java.net.URL("https://api.github.com/repos/nianxingAwA/MusicPlayer/releases/latest")
+                    .openConnection() as java.net.HttpURLConnection
+                conn.connectTimeout = 12000
+                conn.readTimeout = 12000
+                conn.requestMethod = "GET"
+                conn.setRequestProperty("Accept", "application/vnd.github+json")
+                conn.setRequestProperty("User-Agent", "JingTing/$current")
+                val code = conn.responseCode
+                val text = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                    ?.bufferedReader()?.use { it.readText() } ?: ""
+                conn.disconnect()
+                if (code !in 200..299) throw java.io.IOException("GitHub 返回 $code")
+                val obj = JSONObject(text)
+                val tag = obj.optString("tag_name").trim().removePrefix("v").removePrefix("V")
+                val notes = obj.optString("body", "").trim()
+                val releaseUrl = obj.optString("html_url", "")
+                var apkUrl = ""
+                obj.optJSONArray("assets")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        val a = arr.optJSONObject(i) ?: continue
+                        if (a.optString("name").endsWith(".apk", ignoreCase = true)) {
+                            apkUrl = a.optString("browser_download_url")
+                            break
+                        }
+                    }
+                }
+                runOnUiThread {
+                    if (isFinishing) return@runOnUiThread
+                    if (versionCompare(tag, current) > 0) {
+                        val msg = buildString {
+                            append("当前版本：v").append(current)
+                            append("\n最新版本：v").append(tag)
+                            if (notes.isNotBlank()) append("\n\n").append(notes.take(1800))
+                        }
+                        val builder = android.app.AlertDialog.Builder(this)
+                            .setTitle("发现新版本 v$tag")
+                            .setMessage(msg)
+                            .setNegativeButton("关闭", null)
+                        val target = apkUrl.ifBlank { releaseUrl }
+                        if (target.isNotBlank()) {
+                            builder.setPositiveButton("去下载") { _, _ ->
+                                try {
+                                    startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(target)))
+                                } catch (_: Throwable) { }
+                            }
+                        } else {
+                            builder.setPositiveButton("关闭", null)
+                        }
+                        builder.show()
+                    } else {
+                        android.app.AlertDialog.Builder(this)
+                            .setTitle("检测更新")
+                            .setMessage("当前已是最新版本（v$current）")
+                            .setPositiveButton("关闭", null)
+                            .show()
+                    }
+                }
+            } catch (e: Throwable) {
+                runOnUiThread {
+                    if (isFinishing) return@runOnUiThread
+                    android.app.AlertDialog.Builder(this)
+                        .setTitle("检测更新")
+                        .setMessage("检测失败，请检查网络或稍后重试。\n" + (e.message ?: ""))
+                        .setPositiveButton("关闭", null)
+                        .show()
+                }
+            }
+        }.start()
+    }
+
+    private fun versionCompare(a: String, b: String): Int {
+        val pa = a.split(".").map { it.takeWhile { c -> c.isDigit() }.toIntOrNull() ?: 0 }
+        val pb = b.split(".").map { it.takeWhile { c -> c.isDigit() }.toIntOrNull() ?: 0 }
+        for (i in 0 until maxOf(pa.size, pb.size)) {
+            val x = pa.getOrElse(i) { 0 }
+            val y = pb.getOrElse(i) { 0 }
+            if (x != y) return if (x > y) 1 else -1
+        }
+        return 0
     }
 
     private fun withPluginFor(item: JSONObject, block: (PluginHost) -> Unit) {
