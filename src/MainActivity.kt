@@ -331,8 +331,14 @@ class MainActivity : Activity() {
                 try {
                     webView?.evaluateJavascript("window.JingTingNative && window.JingTingNative.onState()", null)
                 } catch (_: Throwable) { }
-                // 原生界面也要跟着刷新（播放/暂停按钮、进度、歌词行）
-                try { nativeUi?.render() } catch (_: Throwable) { }
+                // 播放页只原地刷新按钮/唱片，避免每次状态广播整页重建造成卡顿与滚动中断
+                try {
+                    if (nativeUi?.isPlayerPage() == true && nativeUi?.refreshPlayerState() == true) {
+                        // 已原地更新
+                    } else {
+                        nativeUi?.render()
+                    }
+                } catch (_: Throwable) { }
             }
         }
         receiver = r
@@ -400,6 +406,32 @@ class MainActivity : Activity() {
         } else {
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
+    }
+
+    /** 手表表冠：旋转事件调节媒体音量（可在设置关闭），不触发震动反馈 */
+    override fun dispatchGenericMotionEvent(ev: android.view.MotionEvent): Boolean {
+        try {
+            if (AppConfig.crownVolume && ev.action == android.view.MotionEvent.ACTION_SCROLL) {
+                val source = ev.source
+                val rotary = (source and android.view.InputDevice.SOURCE_ROTARY_ENCODER) != 0
+                val round = try { resources.configuration.isScreenRound } catch (_: Throwable) { false }
+                if (rotary || round) {
+                    val delta = ev.getAxisValue(android.view.MotionEvent.AXIS_SCROLL)
+                    if (delta != 0f) {
+                        val am = getSystemService(android.content.Context.AUDIO_SERVICE)
+                            as android.media.AudioManager
+                        am.adjustStreamVolume(
+                            android.media.AudioManager.STREAM_MUSIC,
+                            if (delta > 0f) android.media.AudioManager.ADJUST_RAISE
+                            else android.media.AudioManager.ADJUST_LOWER,
+                            android.media.AudioManager.FLAG_SHOW_UI
+                        )
+                        return true
+                    }
+                }
+            }
+        } catch (_: Throwable) { }
+        return super.dispatchGenericMotionEvent(ev)
     }
 
     override fun onDestroy() {
@@ -515,12 +547,18 @@ class MainActivity : Activity() {
                 if (key.isBlank()) continue
                 if (target.isBlank() || target == "__all__") target = key
                 if (key == target) {
+                    var hasMusic = false
+                    var hasSheet = false
                     val types = pl.optJSONArray("supportedSearchType")
                     if (types != null) {
                         for (t in 0 until types.length()) {
-                            if (types.optString(t) == "sheet") { searchType = "sheet"; break }
+                            val ty = types.optString(t)
+                            if (ty == "music") hasMusic = true
+                            if (ty == "sheet") hasSheet = true
                         }
                     }
+                    // 默认搜歌曲。不能因为插件支持 sheet 就改成歌单搜索，否则歌单会被当成歌曲去取播放地址而失败。
+                    if (!hasMusic && hasSheet) searchType = "sheet"
                     break
                 }
             }
@@ -871,7 +909,7 @@ class MainActivity : Activity() {
     }
 
     /** 收藏来源不明时：逐个启用插件试 getMediaSource */
-    /** 取播放地址的换源兜底：每个插件最多等 3 秒，全部失败回调 null */
+    /** 取播放地址的换源兜底：每个插件最多等 6 秒，全部失败回调 null */
     private fun tryOtherPluginsForMediaSource(item: JSONObject, onUrl: (String?) -> Unit) {
         try {
             val ps = pluginsArray()
@@ -902,39 +940,144 @@ class MainActivity : Activity() {
                 if (finished.get()) return
                 if (idx >= plats.size) { finish(null); return }
                 val plat = plats[idx++]
-                val host = ensurePluginHost()
-                if (host == null) { next(); return }
+                val tmp = JSONObject(item.toString()).put("platform", plat)
                 val advanced = java.util.concurrent.atomic.AtomicBoolean(false)
-                val wd = Runnable {
-                    if (advanced.compareAndSet(false, true)) next()
-                }
-                main.postDelayed(wd, 3000)
-                fun moveOn() {
-                    if (advanced.compareAndSet(false, true)) {
-                        main.removeCallbacks(wd)
-                        next()
-                    }
-                }
-                host.setActive(plat) { r ->
-                    if (advanced.get()) return@setActive
-                    if (!r.optBoolean("ok", true)) { moveOn(); return@setActive }
-                    host.call("getMediaSource", JSONArray().put(item).put("standard")) { res ->
-                        if (advanced.get()) return@call
-                        val u = extractUrl(res)
+                val mainWd = Runnable { if (advanced.compareAndSet(false, true)) next() }
+                main.postDelayed(mainWd, 14000)
+                withPluginFor(tmp) { host ->
+                    if (advanced.get()) return@withPluginFor
+                    getMediaSourceWithQualityFallback(host, tmp, 2500) { u ->
+                        if (advanced.get()) return@getMediaSourceWithQualityFallback
                         if (u != null) {
                             if (advanced.compareAndSet(false, true)) {
-                                main.removeCallbacks(wd)
+                                main.removeCallbacks(mainWd)
                                 try { item.put("platform", plat) } catch (_: Throwable) { }
                                 finish(u)
                             }
-                        } else {
-                            moveOn()
+                        } else if (advanced.compareAndSet(false, true)) {
+                            main.removeCallbacks(mainWd)
+                            next()
                         }
                     }
                 }
             }
             next()
         } catch (_: Throwable) { onUrl(null) }
+    }
+
+    /** 按插件记录查源码地址（用于换源时加载未激活的插件） */
+    private fun pluginSourceFor(plat: String): String {
+        try {
+            val ps = pluginsArray()
+            for (i in 0 until ps.length()) {
+                val p = ps.optJSONObject(i) ?: continue
+                if (p.optString("platform") == plat || p.optString("name") == plat) {
+                    return p.optString("source", "")
+                }
+            }
+        } catch (_: Throwable) { }
+        return ""
+    }
+
+    /** 后台线程用：激活插件；超时或失败返回 false */
+    private fun activatePluginForFallback(host: PluginHost, plat: String, timeoutMs: Long = 3000): Boolean {
+        return try {
+            val latch = java.util.concurrent.CountDownLatch(1)
+            val ref = java.util.concurrent.atomic.AtomicReference<JSONObject?>()
+            host.setActive(plat) { r -> ref.set(r); latch.countDown() }
+            latch.await(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS) &&
+                ref.get()?.optBoolean("ok", true) != false
+        } catch (_: Throwable) { false }
+    }
+
+    /** 按歌名到其他已启用音源搜索并尝试取播放地址（直接换源失败后的兜底） */
+    private fun searchOtherPluginsForMediaSource(item: JSONObject, onUrl: (String?) -> Unit) {
+        val title = item.optString("title").trim()
+        if (title.isBlank()) { onUrl(null); return }
+        val host = ensurePluginHost() ?: run { onUrl(null); return }
+        val preferred = item.optString("platform")
+        val ps = pluginsArray()
+        val plats = ArrayList<String>()
+        // 先试其他音源，当前音源放最后（同源换另一个同歌名版本也可能成功）
+        for (i in 0 until ps.length()) {
+            val p = ps.optJSONObject(i) ?: continue
+            if (!p.optBoolean("enabled", true)) continue
+            val plat = p.optString("platform").ifBlank { p.optString("name") }
+            if (plat.isNotBlank() && plat != preferred) plats.add(plat)
+        }
+        if (preferred.isNotBlank()) plats.add(preferred)
+        if (plats.isEmpty()) { onUrl(null); return }
+        val main = android.os.Handler(android.os.Looper.getMainLooper())
+        val deadline = System.currentTimeMillis() + 30000
+        Thread {
+            try {
+                for (plat in plats) {
+                    if (System.currentTimeMillis() >= deadline) break
+                    var active = activatePluginForFallback(host, plat, 3000)
+                    if (!active) {
+                        val src = pluginSourceFor(plat)
+                        if (src.isBlank()) continue
+                        val loadLatch = java.util.concurrent.CountDownLatch(1)
+                        host.loadSource(src) { loadLatch.countDown() }
+                        if (!loadLatch.await(5, java.util.concurrent.TimeUnit.SECONDS)) continue
+                        active = activatePluginForFallback(host, plat, 3000)
+                    }
+                    if (!active) continue
+
+                    val searchLatch = java.util.concurrent.CountDownLatch(1)
+                    val searchRef = java.util.concurrent.atomic.AtomicReference<JSONObject?>()
+                    host.call("search", JSONArray().put(title).put(1).put("music")) { r ->
+                        searchRef.set(r); searchLatch.countDown()
+                    }
+                    if (!searchLatch.await(5, java.util.concurrent.TimeUnit.SECONDS)) continue
+                    val sr = searchRef.get() ?: continue
+                    val arr = sr.optJSONArray("data") ?: sr.optJSONArray("list") ?: continue
+                    val pick = pickSearchMatch(item, arr) ?: continue
+                    try { pick.put("platform", plat) } catch (_: Throwable) { }
+
+                    var gotUrl: String? = null
+                    for (q in qualityOrder) {
+                        val srcLatch = java.util.concurrent.CountDownLatch(1)
+                        val srcRef = java.util.concurrent.atomic.AtomicReference<JSONObject?>()
+                        host.call("getMediaSource", JSONArray().put(pick).put(q)) { r ->
+                            srcRef.set(r); srcLatch.countDown()
+                        }
+                        if (!srcLatch.await(3, java.util.concurrent.TimeUnit.SECONDS)) continue
+                        val u = extractUrl(srcRef.get() ?: continue)
+                        if (u != null) { gotUrl = u; break }
+                    }
+                    if (gotUrl != null) {
+                        try { item.put("platform", plat) } catch (_: Throwable) { }
+                        val finalUrl = gotUrl
+                        main.post {
+                            if (currentItem === item) onUrl(finalUrl) else onUrl(null)
+                        }
+                        return@Thread
+                    }
+                }
+            } catch (_: Throwable) { }
+            main.post { onUrl(null) }
+        }.start()
+    }
+
+    private fun normalizeSongText(s: String): String =
+        s.lowercase().replace(Regex("[\\s\\p{Punct}·—–_()（）\\[\\]【】《》〈〉，。！？、]"), "")
+
+    private fun pickSearchMatch(original: JSONObject, arr: JSONArray): JSONObject? {
+        val title = normalizeSongText(original.optString("title"))
+        if (title.isBlank()) return null
+        val artist = normalizeSongText(original.optString("artist"))
+        var titleOnly: JSONObject? = null
+        for (i in 0 until arr.length()) {
+            val it = arr.optJSONObject(i) ?: continue
+            val t = normalizeSongText(it.optString("title"))
+            if (t.isBlank()) continue
+            if (!(t == title || t.contains(title) || title.contains(t))) continue
+            val a = normalizeSongText(it.optString("artist"))
+            if (artist.isBlank() || a.isBlank() || a.contains(artist) || artist.contains(a)) return it
+            if (titleOnly == null) titleOnly = it
+        }
+        return titleOnly
     }
 
     private fun playFromNative(item: JSONObject) {
@@ -1002,21 +1145,28 @@ class MainActivity : Activity() {
                 tryOtherPluginsForMediaSource(playItem) { alt ->
                     if (alt != null) {
                         startPlayback(alt)
-                    } else if (!played.get()) {
-                        runOnUiThread {
-                            android.widget.Toast.makeText(applicationContext,
-                                "没有获取到播放地址，请检查插件", android.widget.Toast.LENGTH_SHORT).show()
+                    } else {
+                        // 其他音源不认识当前歌曲对象时，再按歌名逐个搜索匹配
+                        searchOtherPluginsForMediaSource(playItem) { alt2 ->
+                            if (alt2 != null) {
+                                startPlayback(alt2)
+                            } else if (!played.get()) {
+                                runOnUiThread {
+                                    android.widget.Toast.makeText(applicationContext,
+                                        "没有获取到播放地址：可能是会员/版权歌曲，或音源无可用地址",
+                                        android.widget.Toast.LENGTH_LONG).show()
+                                }
+                            }
                         }
                     }
                 }
             }
-            // getMediaSource 本身也可能不回包：9 秒兜底开始换源
+            // 音质回退链可能需要十几秒；超时仍兜底换源
             val watchdog = Runnable { fallbackOnce() }
-            mainHandler.postDelayed(watchdog, 9000)
+            mainHandler.postDelayed(watchdog, 18000)
             withPluginFor(playItem) { host ->
-                host.call("getMediaSource", JSONArray().put(playItem).put("standard")) { result ->
+                getMediaSourceWithQualityFallback(host, playItem, 3500) { url ->
                     mainHandler.removeCallbacks(watchdog)
-                    val url = extractUrl(result)
                     if (url != null) startPlayback(url) else fallbackOnce()
                 }
             }
@@ -1169,7 +1319,12 @@ class MainActivity : Activity() {
                 if (lrc.isBlank()) return@call
                 lyricText = lrc
                 lyricLines = parseLrc(lrc)
-                runOnUiThread { nativeUi?.render() }
+                runOnUiThread {
+                    // 播放页优先原地改字幕；其他页面等进入播放页时自然会构建
+                    if (nativeUi?.isPlayerPage() == true) {
+                        if (nativeUi?.refreshPlayerLyric() != true) nativeUi?.render()
+                    }
+                }
             }
             }
         } catch (_: Throwable) { }
@@ -1195,24 +1350,71 @@ class MainActivity : Activity() {
         return arr
     }
 
-    private fun extractUrl(result: JSONObject): String? {
-        // 回调拿到的就是插件方法返回值
-        val direct = result.optString("url", "")
-        if (direct.startsWith("http")) return direct
-        val source = result.opt("source")
-        if (source is String && source.startsWith("http")) return source
-        if (source is JSONObject) {
-            val keys = source.keys()
-            while (keys.hasNext()) {
-                val v = source.opt(keys.next())
-                if (v is String && v.startsWith("http")) return v
-                if (v is JSONObject) {
-                    val u = v.optString("url", "")
-                    if (u.startsWith("http")) return u
+    private fun extractUrl(result: JSONObject): String? = extractUrlAny(result, 0)
+
+    private fun extractUrlAny(value: Any?, depth: Int): String? {
+        if (depth > 6) return null
+        when (value) {
+            is String -> return if (value.startsWith("http://") || value.startsWith("https://")) value else null
+            is JSONArray -> {
+                for (i in 0 until value.length()) {
+                    val u = extractUrlAny(value.opt(i), depth + 1)
+                    if (u != null) return u
+                }
+            }
+            is JSONObject -> {
+                // 常见字段优先，避免误取封面/歌词等 URL
+                for (k in listOf("url", "source", "src", "playUrl", "play_url", "data", "result", "payload")) {
+                    if (value.has(k)) {
+                        val u = extractUrlAny(value.opt(k), depth + 1)
+                        if (u != null) return u
+                    }
+                }
+                val keys = value.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    if (k in listOf("url", "source", "src", "playUrl", "play_url", "data", "result", "payload")) continue
+                    if (k.contains("artwork", true) || k.contains("cover", true) || k.contains("pic", true) || k.contains("image", true)) continue
+                    val u = extractUrlAny(value.opt(k), depth + 1)
+                    if (u != null) return u
                 }
             }
         }
         return null
+    }
+
+    private val qualityOrder = arrayOf("standard", "high", "super", "low")
+
+    /** 按音质回退链请求 getMediaSource；任一档成功即回调，全部失败回调 null */
+    private fun getMediaSourceWithQualityFallback(
+        host: PluginHost,
+        item: JSONObject,
+        perTryMs: Long = 3500,
+        onResult: (String?) -> Unit
+    ) {
+        val handler = android.os.Handler(android.os.Looper.getMainLooper())
+        var idx = 0
+        val finished = java.util.concurrent.atomic.AtomicBoolean(false)
+        fun attempt() {
+            if (finished.get()) return
+            if (idx >= qualityOrder.size) {
+                if (finished.compareAndSet(false, true)) onResult(null)
+                return
+            }
+            val q = qualityOrder[idx++]
+            val done = java.util.concurrent.atomic.AtomicBoolean(false)
+            val wd = Runnable { if (done.compareAndSet(false, true)) attempt() }
+            handler.postDelayed(wd, perTryMs)
+            host.call("getMediaSource", JSONArray().put(item).put(q)) { res ->
+                if (!done.compareAndSet(false, true)) return@call
+                handler.removeCallbacks(wd)
+                val u = extractUrl(res)
+                if (u != null) {
+                    if (finished.compareAndSet(false, true)) onResult(u)
+                } else attempt()
+            }
+        }
+        attempt()
     }
 
     /* ---------------- 插件管理 ---------------- */
@@ -1769,6 +1971,7 @@ class MainActivity : Activity() {
             .put("notifyControls", AppConfig.notifyControls)
             .put("showPluginInstall", AppConfig.showPluginInstall)
             .put("homeFormat", AppConfig.homeFormat)
+            .put("crownVolume", AppConfig.crownVolume)
             .put("pageOrder", AppConfig.pageOrder)
 
     private inner class Bridge {

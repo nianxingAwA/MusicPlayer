@@ -17,7 +17,8 @@ import java.net.URL
 object HttpProxy {
     private const val TIMEOUT = 15000
 
-    fun request(url: String, method: String, headers: JSONObject?, body: String? = null): JSONObject {
+    fun request(url: String, method: String, headers: JSONObject?, body: String? = null,
+                responseType: String = "text"): JSONObject {
         var target = url
         var redirects = 0
         while (redirects < 5) {
@@ -43,9 +44,17 @@ object HttpProxy {
                     conn.setRequestProperty(k, h.optString(k))
                 }
             }
+            var hasContentType = false
+            headers?.let { h ->
+                val keys = h.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    if (k.equals("Content-Type", true)) hasContentType = true
+                }
+            }
             if (body != null && body.isNotEmpty()) {
                 conn.doOutput = true
-                conn.setRequestProperty("Content-Type", "application/json")
+                if (!hasContentType) conn.setRequestProperty("Content-Type", "application/json")
             }
             // 必须先写 body 再读响应码：设置 doOutput 后访问 responseCode 会立刻发起请求，
             // 那时 body 还没写进去 → POST 变成空 body（插件搜索全部失效的根因）。
@@ -69,6 +78,9 @@ object HttpProxy {
                 .put("body", text)
                 .put("contentType", conn.contentType ?: "")
                 .put("status", code)
+            if (responseType == "base64") {
+                result.put("bodyBase64", android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP))
+            }
             conn.disconnect()
             return result
         }

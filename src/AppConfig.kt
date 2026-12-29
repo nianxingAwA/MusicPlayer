@@ -37,6 +37,7 @@ object AppConfig {
     var notifyControls: Boolean = true    // 状态栏（通知）播放控制
     var showPluginInstall: Boolean = true // 插件页显示 添加插件 入口
     var homeFormat: String = "center"   // center=收藏/下载卡片居中，classic=原版贴顶
+    var crownVolume: Boolean = true       // 手表表冠旋转调节媒体音量
     var pageOrder: String = "recent,favorites,downloads,toplist,player,plugins,settings,about" // 页面卡片顺序（首页固定在第一位）
 
     private var prefs: SharedPreferences? = null
@@ -63,6 +64,7 @@ object AppConfig {
         notifyControls = p.getBoolean("notifyControls", true)
         showPluginInstall = p.getBoolean("showPluginInstall", true)
         homeFormat = p.getString("homeFormat", "center") ?: "center"
+        crownVolume = p.getBoolean("crownVolume", true)
         pageOrder = p.getString("pageOrder", "recent,favorites,downloads,toplist,player,plugins,settings,about")
             ?: "recent,favorites,downloads,toplist,player,plugins,settings,about"
     }
@@ -87,6 +89,7 @@ object AppConfig {
         if (key == "notifyControls") notifyControls = value as Boolean
         if (key == "showPluginInstall") showPluginInstall = value as Boolean
         if (key == "homeFormat") homeFormat = value as String
+        if (key == "crownVolume") crownVolume = value as Boolean
         if (key == "pageOrder") pageOrder = value as String
     }
 

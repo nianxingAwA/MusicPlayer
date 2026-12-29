@@ -180,6 +180,9 @@ class PluginHost(private val context: Context, private val onEvent: (JSONObject)
                         val payload = when (raw) {
                             is JSONObject -> raw
                             is JSONArray -> JSONObject().put("data", raw)
+                            // 兼容直接返回 URL 字符串的插件
+                            is String -> if (raw.startsWith("http://") || raw.startsWith("https://"))
+                                JSONObject().put("url", raw) else JSONObject()
                             else -> JSONObject()
                         }
                         // 错误回复把 error 塞进 payload，回调方才能知道失败了
@@ -207,7 +210,8 @@ class PluginHost(private val context: Context, private val onEvent: (JSONObject)
         val body = payload.optString("body", null)
         io.execute {
             try {
-                val result = HttpProxy.request(url, method, headers, body)
+                val type = payload.optString("type", "text")
+                val result = HttpProxy.request(url, method, headers, body, type)
                 // 注意：字段名必须是 payload（沙箱按 payload 读取）
                 send(JSONObject().put("type", "httpResult").put("id", id).put("payload", result))
             } catch (e: Exception) {

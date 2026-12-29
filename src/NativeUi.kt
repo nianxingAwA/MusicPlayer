@@ -357,6 +357,9 @@ class NativeUi(private val ctx: Context, private val host: Host) {
     private var playerCurLabel: TextView? = null
     private var playerDurLabel: TextView? = null
     private var playerLyricLabel: TextView? = null
+    private var playerToggleButton: Button? = null
+    private var playerDiscBgView: View? = null
+    private var playerCenterDotView: View? = null
     private var playerDurMs: Int = 0
     private var playerDragging = false
     private val lyricOverlayViews = ArrayList<TextView>()
@@ -2056,6 +2059,9 @@ class NativeUi(private val ctx: Context, private val host: Host) {
     private fun buildPlayer(root: LinearLayout) {
         playerLyricLabel = null
         playerDurLabel = null
+        playerToggleButton = null
+        playerDiscBgView = null
+        playerCenterDotView = null
         val item = host.nowPlaying()
         root.addView(label("播放", 15f, 0xF3, true))
         root.addView(spacer(6))
@@ -2086,6 +2092,8 @@ class NativeUi(private val ctx: Context, private val host: Host) {
             }
             layoutParams = android.widget.FrameLayout.LayoutParams(dp(22f), dp(22f)).apply { gravity = Gravity.CENTER }
         }
+        playerDiscBgView = discBg
+        playerCenterDotView = centerDot
         disc.addView(discBg)
         disc.addView(centerDot)
         root.addView(disc)
@@ -2189,6 +2197,7 @@ class NativeUi(private val ctx: Context, private val host: Host) {
         prev.setTextColor(accent())
         prev.setBackgroundColor(Color.TRANSPARENT)
         val toggle = primaryBtn(if (host.playbackState() == "playing") "❚❚" else "▶") { host.onControl("toggle") }
+        playerToggleButton = toggle
         toggle.layoutParams = LinearLayout.LayoutParams(dp(64f), dp(64f))
         toggle.textSize = 16f
         toggle.background = circle(accent())
@@ -2217,6 +2226,46 @@ class NativeUi(private val ctx: Context, private val host: Host) {
             extra.addView(it)
         }
         root.addView(extra)
+    }
+
+    /** 当前是否在播放页（状态广播时可只刷新按钮，避免整页重建卡顿） */
+    fun isPlayerPage(): Boolean = pages.getOrNull(pageIndex) == "player"
+
+    /** 状态变化时原地刷新播放页的播放按钮/唱片样式，返回是否成功 */
+    fun refreshPlayerState(): Boolean {
+        return try {
+            val btn = playerToggleButton ?: return false
+            val playing = host.playbackState() == "playing"
+            btn.text = if (playing) "❚❚" else "▶"
+            playerDiscBgView?.background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(c(0x14))
+                setStroke(2, if (playing) accent() else c(0x2A))
+            }
+            playerCenterDotView?.background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(if (playing) accent() else c(0x33))
+            }
+            true
+        } catch (_: Throwable) { false }
+    }
+
+    /** 歌词加载完成时原地更新当前行，避免重建播放页 */
+    fun refreshPlayerLyric(): Boolean {
+        return try {
+            val lab = playerLyricLabel ?: return false
+            val lines = host.lyricLines()
+            if (lines.length() == 0) return true
+            val posMs = host.playbackPosition()
+            var li = -1
+            for (i in 0 until lines.length()) {
+                val l = lines.optJSONObject(i) ?: continue
+                if (l.optLong("time") <= posMs) li = i else break
+            }
+            lastLyricIndex = li
+            lab.text = lines.optJSONObject(li.coerceAtLeast(0))?.optString("text") ?: ""
+            true
+        } catch (_: Throwable) { false }
     }
 
     /** 轻量提示 */
@@ -2493,6 +2542,26 @@ class NativeUi(private val ctx: Context, private val host: Host) {
             }
             addView(seg)
         }))
+        root.addView(spacer(6))
+
+        // 表冠调节音量
+        val crownOn = try { host.settings().optBoolean("crownVolume", true) } catch (_: Throwable) { true }
+        val crownToggle = android.view.View.OnClickListener {
+            host.onSetting("crownVolume", if (crownOn) "false" else "true")
+            render()
+        }
+        val crownInner = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(label("表冠调节音量", 11f, 0x8A))
+            addView(spacer(4))
+            addView(label(if (crownOn) "已开启（转动手表表冠调节媒体音量）" else "已关闭", 10.5f, 0x88))
+            addView(spacer(2))
+            addView(label(if (crownOn) "点击关闭" else "点击开启", 9.5f, 0x66))
+            setOnClickListener(crownToggle)
+        }
+        val crownCard = card(crownInner)
+        crownCard.setOnClickListener(crownToggle)
+        root.addView(crownCard)
         root.addView(spacer(6))
 
         // 收藏/下载卡片格式
@@ -2840,6 +2909,19 @@ class NativeUi(private val ctx: Context, private val host: Host) {
         root.addView(licenseRow)
         root.addView(spacer(8))
 
+        root.addView(LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            background = pill(c(0x14))
+            setPadding(dp(12f), dp(10f), dp(12f), dp(10f))
+            addView(label("免责声明", 11f, 0xF3, true).apply { gravity = Gravity.START })
+            addView(spacer(4))
+            val text = """本软件为音乐播放工具，仅提供第三方插件的运行环境，不内置、不提供任何音乐内容或插件源。
+歌曲的搜索、播放、下载、歌词由用户自行安装的第三方插件提供；相关内容的版权、会员限制、合法性及插件使用风险由用户自行承担。
+本软件不保证所有歌曲均可播放，也不保证第三方插件或接口长期可用；因版权、会员、网络、插件变化等原因导致无法播放或内容异常，本软件不承担责任。
+请遵守所在地区法律法规及音乐平台服务条款，支持正版音乐。使用本软件即表示你理解并同意以上内容。"""
+            addView(label(text, 9.5f, 0x88).apply { gravity = Gravity.START })
+        })
+        root.addView(spacer(10))
         fromAssetsText("LICENSE.txt")?.let { text ->
             root.addView(label("Copyright (C) 2026 念星；自由软件，不提供任何担保。", 9.5f, 0x8A))
             root.addView(label("对应源代码与许可证随发布页/源码包提供；许可证全文见上方。", 9.5f, 0x88))

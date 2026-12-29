@@ -175,9 +175,9 @@
             data: [],
             arrayBuffer: function () {
                 return requestFromNative(options.method || 'GET', url, options).then(function (res) {
-                    if (!res.body) return new ArrayBuffer(0);
+                    if (!res.body && !res.bodyBase64) return new ArrayBuffer(0);
                     if (options.type === 'base64') {
-                        var bin = atob(res.body);
+                        var bin = atob(res.bodyBase64 || res.body || '');
                         var buf = new ArrayBuffer(bin.length);
                         var arr = new Uint8Array(buf);
                         for (var i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
@@ -230,7 +230,7 @@
         return requestFromNative(method, url, { headers: headers, type: type, data: config.data }).then(function (res) {
             var data = res.body || '';
             if (type === 'base64') {
-                var bin = atob(data);
+                var bin = atob(res.bodyBase64 || data);
                 var buf = new ArrayBuffer(bin.length);
                 var arr = new Uint8Array(buf);
                 for (var i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
@@ -298,7 +298,7 @@
                 requestFromNative(method, url, { type: type }).then(function (res) {
                     var data = res.body || '';
                     if (type === 'base64') {
-                        var bin = atob(data), buf = new ArrayBuffer(bin.length), arr = new Uint8Array(buf);
+                        var bin = atob(res.bodyBase64 || data), buf = new ArrayBuffer(bin.length), arr = new Uint8Array(buf);
                         for (var i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
                         data = buf;
                     }

@@ -6,8 +6,8 @@
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.nianxing.jingting"
-    android:versionCode="3"
-    android:versionName="1.0.2">
+    android:versionCode="10"
+    android:versionName="1.0.3">
 
     <!-- SDK 声明：缺失会导致安装器按旧规则判定兼容性 -->
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
